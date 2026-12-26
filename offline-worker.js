@@ -2,7 +2,7 @@
 // The page always comes from the network first, checked with the site on every open (no browser
 // caching in between), so a new version shows right away. The saved copy is used only when the
 // network is down or slower than 4 seconds; the page then finds the newer version and reloads itself.
-const CACHE = 'skytower-12';
+const CACHE = 'skytower-13';
 const ADDR = 'skytower-addr';   // the address list: kept across app updates, replaced by the page when a newer list arrives
 // The app itself: the only page the worker saves. Other pages on the site (the privacy policy,
 // "not found") go straight to the network, so opening one never replaces the app's saved copy.
