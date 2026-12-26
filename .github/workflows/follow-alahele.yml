@@ -1,0 +1,119 @@
+name: Follow Alahele
+
+# Sky Tower Transit is the Sky Tower edition of Alahele. Every 15 minutes this checks whether Alahele
+# has published a new build or a new weekly street address list. If so it rebuilds the Sky Tower site
+# with edition/edition_skytower.py, checks it in a browser against the copy that is live now, and only
+# then commits and publishes it. Installed phones pick it up the next time the app is opened.
+# If any step fails, nothing is published, the live site stays as it is, and GitHub emails the owner.
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.new.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Anything new from Alahele?
+        id: new
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            echo "rebuild=no" >> "$GITHUB_OUTPUT"; echo "publish=yes" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          base=https://raw.githubusercontent.com/PaxieFresh/alahele/main
+          curl -fsS --retry 3 --max-time 30 -o /tmp/v.json "$base/version.json"
+          curl -fsS --retry 3 --max-time 30 -o /tmp/a.json "$base/addresses.json"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || ! cmp -s /tmp/v.json edition/alahele-version.json || ! cmp -s /tmp/a.json addresses.json; then
+            echo "Alahele $(cat /tmp/v.json) is new here: rebuilding"
+            echo "rebuild=yes" >> "$GITHUB_OUTPUT"; echo "publish=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "Up to date with Alahele $(cat /tmp/v.json)"
+            echo "rebuild=no" >> "$GITHUB_OUTPUT"; echo "publish=no" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Get Alahele as published
+        if: steps.new.outputs.rebuild == 'yes'
+        uses: actions/checkout@v6
+        with:
+          repository: PaxieFresh/alahele
+          path: _alahele
+
+      - name: Get the original page for the originality check
+        if: steps.new.outputs.rebuild == 'yes'
+        uses: actions/checkout@v6
+        with:
+          repository: breck7/ohbus
+          ref: b5005f26f6f009a7c3e8bf2481120c9f258b0330
+          path: _ohbus
+          sparse-checkout: index.html
+          sparse-checkout-cone-mode: false
+
+      - name: Build the Sky Tower site
+        if: steps.new.outputs.rebuild == 'yes'
+        run: |
+          mkdir _old
+          rsync -a --exclude '.git*' --exclude edition --exclude '_*' ./ _old/
+          cd edition
+          python3 edition_skytower.py ../_alahele "Sky Tower Transit v10.1 index.html" .. --check ../_ohbus/index.html
+          cp ../_alahele/version.json alahele-version.json
+
+      - name: Check it in a browser before it goes live
+        if: steps.new.outputs.rebuild == 'yes'
+        run: |
+          cd edition
+          npm install --no-save --no-audit --no-fund --silent playwright-core@1 axe-core@4
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/k.pem -out /tmp/c.pem -days 1 -subj /CN=localhost 2>/dev/null
+          CHECK_KEY=/tmp/k.pem CHECK_CERT=/tmp/c.pem node check_site.js ../_old .. "$(command -v google-chrome)"
+
+      - name: Save it
+        if: steps.new.outputs.rebuild == 'yes'
+        run: |
+          git config user.name "sky-tower-transit"
+          git config user.email "sky-tower-transit@users.noreply.github.com"
+          git add index.html version.json offline-worker.js addresses.json edition/alahele-version.json
+          git add -A -- 'addr-*.json'
+          if git diff --cached --quiet; then echo "No change"; exit 0; fi
+          v=$(grep -o '<p class="info-data" translate="no">[^<]*' index.html | sed 's/.*>//')
+          git commit -m "$v (build $(python3 -c 'import json;print(json.load(open("version.json"))["build"])')) from Alahele $(python3 -c 'import json;print(json.load(open("_alahele/version.json"))["build"])')"
+          git push
+
+      - name: Gather the site files
+        if: steps.new.outputs.publish == 'yes'
+        run: |
+          mkdir _site
+          rsync -a --exclude '.git*' --exclude edition --exclude '_*' ./ _site/
+          ls _site
+
+      - if: steps.new.outputs.publish == 'yes'
+        uses: actions/configure-pages@v5
+
+      - if: steps.new.outputs.publish == 'yes'
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.publish == 'yes'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
